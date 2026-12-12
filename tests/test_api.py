@@ -32,7 +32,7 @@ def test_dashboard_requires_key(client):
 def test_voice_turn_flow_and_hand_off_transfer_number(client):
     r = client.post("/api/voice/demo-cool-air/turn", json={"call_id": "c1", "caller_phone": "0501234567", "text": "I can smell gas"})
     j = r.json()
-    assert r.status_code == 200 and j["transfer_to"] == "+971500000001" and "switch off" in j["reply"]
+    assert r.status_code == 200 and j["transfer_to"] == "+971500000003" and "switch off" in j["reply"]  # on-call tech
 
 
 def test_voice_unknown_company_404(client):
@@ -114,3 +114,24 @@ def test_demo_chat_endpoint(client):
 
 def test_dashboard_page_served(client):
     assert client.get("/").status_code == 200
+
+
+def test_concurrent_requests_do_not_share_a_connection(client):
+    """Regression: the dashboard fires /api/jobs and /api/technicians in parallel; a shared sqlite connection
+    across FastAPI's thread pool failed with 'bad parameter or other API misuse'."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app import tools
+    for area in ("Marina", "Deira"):
+        slot = tools.get_available_slots(client.conn, 1, area=area)["slots"][0]["slot_start"]
+        tools.book_job(client.conn, 1, "A", "050123456" + str(len(area) % 10), area, "x", "repair", "i", slot)
+    paths = ["/api/jobs", "/api/technicians", "/api/conversations", "/api/report/weekly", "/api/outbox"] * 12
+    with ThreadPoolExecutor(max_workers=12) as ex:
+        codes = list(ex.map(lambda p: client.get(p, headers=H(client)).status_code, paths))
+    assert codes == [200] * len(paths)
+
+
+def test_threadlocal_connection_rejects_memory():
+    from app.db import ThreadLocalConnection
+    with pytest.raises(ValueError):
+        ThreadLocalConnection(":memory:")

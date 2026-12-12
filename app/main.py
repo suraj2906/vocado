@@ -4,13 +4,13 @@ import json
 from pathlib import Path
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 
-from . import agent, config, reports
+from . import agent, config, prompts, reports
 from .brains import default_brain
 from .channels import whatsapp
-from .db import connect, one, rows, tx
+from .db import ThreadLocalConnection, connect, one, rows, tx
 from .phone import normalize_uae
 from .seed import seed_demo
 
@@ -19,7 +19,8 @@ WEB = Path(__file__).resolve().parent.parent / "web"
 
 def create_app(db_path: str | None = None, brain=None) -> FastAPI:
     app = FastAPI(title="Vocado booking desk", version="0.1.0")
-    conn = connect(db_path)
+    path = db_path or config.db_path()
+    conn = connect(path) if path == ":memory:" else ThreadLocalConnection(path)  # :memory: = single-thread demos only
     app.state.conn = conn
     app.state.brain = brain or default_brain()
     demo = seed_demo(conn) if config.env("VOCADO_SEED_DEMO", "1") == "1" else None
@@ -53,8 +54,15 @@ def create_app(db_path: str | None = None, brain=None) -> FastAPI:
         phone = normalize_uae(body.caller_phone)
         r = agent.handle_message(conn, app.state.brain, co, "voice", body.call_id, phone, body.text)
         background.add_task(whatsapp.send_pending, conn, co["id"])
-        return {"reply": r["reply"], "conversation_id": r["conversation_id"],
-                "transfer_to": co["human_phone"] if r["handed_off"] else None, "end_call": False}
+        # transfer_to is set only for emergencies (on-call technician); other hand-offs are callbacks.
+        return {"reply": r["reply"], "conversation_id": r["conversation_id"], "transfer_to": r["transfer_to"], "end_call": False}
+
+    @app.get("/api/voice/{slug}/greeting")
+    def voice_greeting(slug: str, x_voice_secret: str | None = Header(default=None)):
+        expected = config.env("VOICE_SHARED_SECRET")
+        if expected and not hmac.compare_digest(x_voice_secret or "", expected):
+            raise HTTPException(401, "bad voice secret")
+        return prompts.greeting(company_by_slug(slug))
 
     # ---------------- WhatsApp ----------------
     @app.get("/webhook/whatsapp")
@@ -114,6 +122,22 @@ def create_app(db_path: str | None = None, brain=None) -> FastAPI:
             if body.technician_id is not None:
                 conn.execute("UPDATE jobs SET technician_id=? WHERE id=?", (body.technician_id, job_id))
         return one(conn, "SELECT * FROM jobs WHERE id=?", (job_id,))
+
+    @app.get("/api/jobs.csv")
+    def jobs_csv(co: dict = Depends(auth)):
+        import csv
+        import io
+        cols = ["id", "slot_start", "status", "customer_name", "customer_phone", "area", "address", "service_code", "issue",
+                "technician", "quote_aed", "fee_aed", "source", "created_at"]
+        data = rows(conn, "SELECT j.*, t.name technician FROM jobs j LEFT JOIN technicians t ON t.id=j.technician_id WHERE j.company_id=? ORDER BY j.slot_start", (co["id"],))
+        buf = io.StringIO()
+        w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
+        w.writeheader()
+        for d in data:
+            # neutralise spreadsheet formula injection from customer-typed fields
+            w.writerow({k: ("'" + v if isinstance(v, str) and v[:1] in "=+-@" else v) for k, v in d.items()})
+        return Response(buf.getvalue(), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f"attachment; filename={co['slug']}-jobs.csv"})
 
     @app.get("/api/technicians")
     def technicians(co: dict = Depends(auth)):

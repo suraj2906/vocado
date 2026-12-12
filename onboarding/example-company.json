@@ -1,0 +1,31 @@
+{
+  "slug": "example-ac-services",
+  "name": "Example AC Services LLC",
+  "human_phone": "050 000 0001",
+  "owner_phone": "050 000 0002",
+  "oncall_phone": "050 000 0003",
+  "wa_phone_number_id": null,
+  "open_hour": 8,
+  "close_hour": 20,
+  "avg_job_value_aed": 280,
+  "amc_pitch": "from AED 1,499 a year for an apartment covers scheduled servicing and priority visits",
+  "rules": {
+    "hours": {"4": [14, 20], "6": [10, 18]},
+    "closed_dates": ["2026-12-02", "2026-12-03"],
+    "holiday_fees": {"2027-03-20": 100},
+    "weekday_fees": {"6": 50}
+  },
+  "services": [
+    {"code": "inspection", "name_en": "AC inspection and diagnosis", "name_ar": "فحص وتشخيص المكيف", "price_aed": 75, "price_type": "inspection"},
+    {"code": "repair", "name_en": "AC repair", "name_ar": "إصلاح المكيف", "price_aed": 150, "price_type": "from"},
+    {"code": "deep_clean", "name_en": "AC cleaning / servicing", "name_ar": "تنظيف وصيانة المكيف", "price_aed": 120, "price_type": "fixed"},
+    {"code": "gas_refill", "name_en": "AC gas refill", "name_ar": "تعبئة غاز المكيف", "price_aed": 250, "price_type": "from"},
+    {"code": "install", "name_en": "AC installation", "name_ar": "تركيب المكيف", "price_aed": 350, "price_type": "from"}
+  ],
+  "technicians": [
+    {"name": "Technician One", "phone": "050 000 0011", "areas": ["Marina", "JLT", "JBR"]},
+    {"name": "Technician Two", "phone": "050 000 0012", "areas": ["Deira", "Bur Dubai", "Karama"]},
+    {"name": "Technician Three", "phone": "050 000 0013", "areas": []}
+  ],
+  "_comment": "Weekdays: 0=Mon ... 4=Fri, 5=Sat, 6=Sun. hours null = closed. Prices are placeholders: use the company's real price list."
+}

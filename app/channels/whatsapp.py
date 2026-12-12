@@ -32,6 +32,11 @@ def parse_inbound(payload: dict) -> list[dict]:
             for m in v.get("messages", []):
                 if m.get("type") == "text":
                     out.append({"phone_number_id": pnid, "from": "+" + m["from"].lstrip("+"), "text": m["text"]["body"], "wa_id": m.get("id")})
+                elif m.get("type") == "location":
+                    loc = m.get("location", {})
+                    desc = ", ".join(x for x in (loc.get("name"), loc.get("address")) if x)
+                    out.append({"phone_number_id": pnid, "from": "+" + m["from"].lstrip("+"), "wa_id": m.get("id"),
+                                "text": f"[Shared location pin: {desc or 'no name'} ({loc.get('latitude')}, {loc.get('longitude')})]"})
                 elif m.get("type") in ("audio", "voice"):
                     out.append({"phone_number_id": pnid, "from": "+" + m["from"].lstrip("+"), "text": "[voice note received]", "wa_id": m.get("id")})
     return out

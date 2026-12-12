@@ -60,9 +60,9 @@ const tabs = {
     const [jobs, techs] = await Promise.all([api('/api/jobs'), api('/api/technicians')]);
     if (!jobs.length) return '<div class="empty">No jobs yet. Try the demo chat tab.</div>';
     const opt = (t, cur) => techs.map(x => `<option value="${x.id}" ${x.id == cur ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
-    return `<table><tr><th>#</th><th>When</th><th>Customer</th><th>Area / address</th><th>Issue</th><th>Technician</th><th>Status</th><th>Source</th></tr>` +
+    return `<p><button class="act" id="csv">Export CSV (Excel)</button></p><table><tr><th>#</th><th>When</th><th>Customer</th><th>Area / address</th><th>Issue</th><th>Technician</th><th>Status</th><th>Source</th></tr>` +
       jobs.map(j => `<tr><td>${j.id}</td><td>${fmt(j.slot_start)}</td><td>${esc(j.customer_name)}<br><small>${esc(j.customer_phone)}</small></td>
-      <td>${esc(j.area)}<br><small>${esc(j.address)}</small></td><td>${esc(j.issue)}</td>
+      <td>${esc(j.area)}<br><small>${esc(j.address)}</small></td><td>${esc(j.issue)}${j.fee_aed ? `<br><small>+AED ${esc(j.fee_aed)} fee</small>` : ''}</td>
       <td><select data-job="${j.id}" data-f="technician_id">${opt(techs, j.technician_id)}</select></td>
       <td><select data-job="${j.id}" data-f="status">${['booked','dispatched','done','cancelled','no_show'].map(s => `<option ${s == j.status ? 'selected' : ''}>${s}</option>`).join('')}</select></td>
       <td>${esc(j.source)}</td></tr>`).join('') + '</table>';
@@ -130,6 +130,11 @@ document.addEventListener('click', async e => {
     $('#dlg').showModal();
   }
   if (e.target.id === 'send') sendDemo();
+  if (e.target.id === 'csv') {
+    const r = await fetch('/api/jobs.csv', {headers: {'X-API-Key': KEY}});
+    if (!r.ok) return alert('Export failed');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(await r.blob()); a.download = 'jobs.csv'; a.click();
+  }
 });
 document.addEventListener('keydown', e => { if (e.target.id === 'say' && e.key === 'Enter') sendDemo(); });
 async function sendDemo() {

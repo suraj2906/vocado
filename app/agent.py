@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from datetime import timedelta
 
-from . import config, tools
+from . import compliance, config, tools
 from .db import dumps, one, rows, tx
 from .prompts import system_prompt
 
@@ -14,6 +14,10 @@ EMERGENCY_REPLY = {
     "en": "This sounds like a safety risk. Please switch off the power at the main board, keep away from the unit, and leave the area if you smell gas or see smoke. I'm alerting our team right now and someone will call you immediately.",
     "ar": "يبدو أن هذا خطر على السلامة. من فضلك افصل الكهرباء من اللوحة الرئيسية وابتعد عن الجهاز، وغادر المكان إذا شممت رائحة غاز أو رأيت دخانًا. أنبّه فريقنا الآن وسيتصل بك أحدهم فورًا.",
 }
+OPT_OUT_REPLY = {
+    "en": "Done. You won't receive marketing messages from us again. You can still message here any time to book a visit.",
+    "ar": "تم. لن تصلك رسائل تسويقية منا بعد الآن. يمكنك دائمًا مراسلتنا هنا لحجز زيارة.",
+}
 FALLBACK_REPLY = "Sorry, I'm having trouble right now. A colleague will call you back shortly."
 
 
@@ -22,8 +26,9 @@ def _is_arabic(t: str) -> bool:
 
 
 def is_after_hours(company: dict) -> bool:
-    h = config.now().hour
-    return not (company["open_hour"] <= h < company["close_hour"])
+    n = config.now()
+    hrs = tools.day_hours(company, n)
+    return not (hrs and hrs[0] <= n.hour < hrs[1])
 
 
 def get_or_create_conversation(conn, company: dict, channel: str, external_id: str, customer_phone: str) -> dict:
@@ -77,18 +82,26 @@ def handle_message(conn, brain, company: dict, channel: str, external_id: str, c
     cid = conv["id"]
     text = (text or "").strip()[:2000]
     if not text:
-        return {"reply": "", "conversation_id": cid, "handed_off": False, "booked_job_id": None}
+        return {"reply": "", "conversation_id": cid, "handed_off": False, "booked_job_id": None, "transfer_to": None}
     _save(conn, cid, "user", text)
+    lang = "ar" if _is_arabic(text) else "en"
+
+    if compliance.is_opt_out(text):
+        compliance.opt_out(conn, company["id"], customer_phone, f"said '{text}' on {channel}")
+        reply = OPT_OUT_REPLY[lang]
+        _save(conn, cid, "assistant", reply)
+        return {"reply": reply, "conversation_id": cid, "handed_off": False, "booked_job_id": None, "transfer_to": None}
 
     if tools.is_emergency(text):
-        tools.handoff_to_human(conn, company["id"], cid, f"Possible emergency reported: {text[:160]}", "emergency")
-        reply = EMERGENCY_REPLY["ar" if _is_arabic(text) else "en"]
+        h = tools.handoff_to_human(conn, company["id"], cid, f"Possible emergency reported: {text[:160]}", "emergency")
+        reply = EMERGENCY_REPLY[lang]
         _save(conn, cid, "assistant", reply)
-        return {"reply": reply, "conversation_id": cid, "handed_off": True, "booked_job_id": None}
+        return {"reply": reply, "conversation_id": cid, "handed_off": True, "booked_job_id": None, "transfer_to": h["transfer_to"]}
 
     system = system_prompt(conn, company, channel, customer_phone, bool(conv["after_hours"]))
     booked = None
     handed = False
+    transfer_to = None
     final_text = ""
     try:
         for _ in range(MAX_STEPS):
@@ -106,6 +119,7 @@ def handle_message(conn, brain, company: dict, channel: str, external_id: str, c
                     booked = out["job_id"]
                 if c.name == "handoff_to_human" and out.get("status") == "handed_off":
                     handed = True
+                    transfer_to = out.get("transfer_to") or transfer_to
                 results.append({"type": "tool_result", "tool_use_id": c.id, "content": dumps(out)})
             _save(conn, cid, "user", results)
             final_text = r.text  # keep any text spoken alongside the tool call as a fallback
@@ -121,7 +135,7 @@ def handle_message(conn, brain, company: dict, channel: str, external_id: str, c
 
     if booked:
         _confirm_to_customer(conn, company, customer_phone, booked)
-    return {"reply": final_text, "conversation_id": cid, "handed_off": handed, "booked_job_id": booked}
+    return {"reply": final_text, "conversation_id": cid, "handed_off": handed, "booked_job_id": booked, "transfer_to": transfer_to}
 
 
 def _confirm_to_customer(conn, company, phone, job_id):
@@ -129,5 +143,7 @@ def _confirm_to_customer(conn, company, phone, job_id):
     if not j or not phone:
         return
     body = (f"{company['name']}: your visit is confirmed.\nJob #{j['id']} - {j['slot_start'][:10]}, {j['slot_start'][11:16]} to {j['slot_end'][11:16]}\n"
-            f"{j['area']}, {j['address']}\nStarting price AED {j['quote_aed']:.0f}; the technician confirms the final price on site.\nReply here to reschedule or cancel.")
+            f"{j['area']}, {j['address']}\nStarting price AED {j['quote_aed']:.0f}"
+            + (f" + AED {j['fee_aed']:.0f} visit fee for this date" if j.get("fee_aed") else "")
+            + "; the technician confirms the final price on site.\nReply here to reschedule or cancel.")
     tools.enqueue(conn, company["id"], phone, "customer_confirmation", body)

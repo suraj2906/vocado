@@ -1,6 +1,7 @@
 """Business actions the agent can take. Pure functions over the DB, so they are testable without an LLM."""
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
 
 from . import config
@@ -26,6 +27,41 @@ def is_emergency(text: str) -> bool:
 
 def get_company(conn, company_id: int) -> dict:
     return one(conn, "SELECT * FROM companies WHERE id=?", (company_id,))
+
+
+def company_rules(co: dict) -> dict:
+    """Owner-controlled rules (JSON in companies.rules):
+    hours:        {"<weekday 0=Mon>": [open, close] or null for closed}; missing weekday = open_hour/close_hour
+    closed_dates: ["YYYY-MM-DD", ...]
+    holiday_fees: {"YYYY-MM-DD": AED}   extra visit fee on that date (e.g. Eid, National Day)
+    weekday_fees: {"<weekday>": AED}    extra visit fee every such weekday (e.g. Sunday)
+    """
+    try:
+        return json.loads(co.get("rules") or "{}")
+    except ValueError:
+        return {}
+
+
+def day_hours(co: dict, day: datetime) -> tuple[int, int] | None:
+    r = company_rules(co)
+    if day.strftime("%Y-%m-%d") in r.get("closed_dates", []):
+        return None
+    hours = r.get("hours", {})
+    key = str(day.weekday())
+    if key not in hours:
+        return (co["open_hour"], co["close_hour"])
+    return tuple(hours[key]) if hours[key] else None
+
+
+def visit_fee(co: dict, day: datetime) -> tuple[float, str]:
+    r = company_rules(co)
+    d = day.strftime("%Y-%m-%d")
+    if d in r.get("holiday_fees", {}):
+        return float(r["holiday_fees"][d]), "holiday fee"
+    wf = r.get("weekday_fees", {}).get(str(day.weekday()))
+    if wf:
+        return float(wf), day.strftime("%A") + " fee"
+    return 0.0, ""
 
 
 def list_services(conn, company_id: int) -> list[dict]:
@@ -84,15 +120,25 @@ def get_available_slots(conn, company_id: int, date: str | None = None, area: st
         day_list = [base + timedelta(days=i) for i in range(days)]
     slots = []
     for day in day_list:
-        h = co["open_hour"]
-        while h + WINDOW_HOURS <= co["close_hour"]:
+        hrs = day_hours(co, day)
+        if not hrs:
+            continue
+        fee, fee_label = visit_fee(co, day)
+        h = hrs[0]
+        while h + WINDOW_HOURS <= hrs[1]:
             s = day.replace(hour=h, minute=0, second=0, microsecond=0)
             if s >= earliest:
                 iso = s.isoformat(timespec="minutes")
                 free = len(ids) - _booked_count(conn, company_id, iso, ids)
                 if free > 0:
-                    slots.append({"slot_start": iso, "label": s.strftime("%a %d %b, %-I%p") + "-" + (s + timedelta(hours=WINDOW_HOURS)).strftime("%-I%p")})
+                    label = s.strftime("%a %d %b, %-I%p") + "-" + (s + timedelta(hours=WINDOW_HOURS)).strftime("%-I%p")
+                    slot = {"slot_start": iso, "label": label}
+                    if fee:
+                        slot.update(fee_aed=fee, fee_label=fee_label)
+                    slots.append(slot)
             h += WINDOW_HOURS
+    if not slots and not date:
+        return {"slots": [], "note": "No open slots in the next days. Hand off for a callback."}
     return {"slots": slots[:MAX_SLOTS], "timezone": "Asia/Dubai"}
 
 
@@ -127,20 +173,23 @@ def book_job(conn, company_id: int, customer_name: str, customer_phone: str, are
     if not free:
         return {"error": "That slot is no longer available. Call get_available_slots again and offer new options."}
     tech = sorted(free, key=lambda x: x[0])[0][1]
+    fee, fee_label = visit_fee(get_company(conn, company_id), start.astimezone(config.DUBAI))
     end = (start + timedelta(hours=WINDOW_HOURS)).astimezone(config.DUBAI).isoformat(timespec="minutes")
     with tx(conn):
         cur = conn.execute(
-            "INSERT INTO jobs(company_id,customer_name,customer_phone,area,address,service_code,issue,slot_start,slot_end,technician_id,source,quote_aed,conversation_id,created_at)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO jobs(company_id,customer_name,customer_phone,area,address,service_code,issue,slot_start,slot_end,technician_id,source,quote_aed,conversation_id,created_at,fee_aed)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (company_id, customer_name.strip(), phone, area.strip(), address.strip(), service_code, issue, iso, end, tech["id"], source,
-             svc["price_aed"], conversation_id, config.now().isoformat(timespec="seconds")))
+             svc["price_aed"], conversation_id, config.now().isoformat(timespec="seconds"), fee))
         job_id = cur.lastrowid
         if conversation_id:
             conn.execute("UPDATE conversations SET outcome='booked' WHERE id=?", (conversation_id,))
-    card = (f"New job #{job_id}\n{svc['name_en']}\n{iso[:10]} {iso[11:16]}-{end[11:16]}\n{customer_name} {phone}\n{area}, {address}\nIssue: {issue}")
+    card = (f"New job #{job_id}\n{svc['name_en']}\n{iso[:10]} {iso[11:16]}-{end[11:16]}\n{customer_name} {phone}\n{area}, {address}\nIssue: {issue}"
+            + (f"\n{fee_label}: AED {fee:.0f}" if fee else ""))
     enqueue(conn, company_id, tech["phone"], "technician_job_card", card)
     return {"job_id": job_id, "status": "booked", "slot_start": iso, "technician": tech["name"].split()[0],
-            "price_aed": svc["price_aed"], "price_type": svc["price_type"]}
+            "price_aed": svc["price_aed"], "price_type": svc["price_type"],
+            **({"fee_aed": fee, "fee_label": fee_label} if fee else {})}
 
 
 def find_customer_jobs(conn, company_id: int, phone: str) -> dict:
@@ -162,10 +211,31 @@ def create_amc_lead(conn, company_id: int, name: str, phone: str, property_type:
     with tx(conn):
         cur = conn.execute("INSERT INTO amc_leads(company_id,name,phone,property_type,notes,conversation_id,created_at) VALUES(?,?,?,?,?,?,?)",
                            (company_id, name, normalize_uae(phone), property_type, notes, conversation_id, config.now().isoformat(timespec="seconds")))
+    from . import compliance
+    compliance.record_consent(conn, company_id, phone, "amc_followup", True, f"customer asked for AMC details (conversation {conversation_id})")
     return {"lead_id": cur.lastrowid, "status": "recorded", "next": "Sales will call within one working day."}
 
 
+def conversation_summary(conn, conversation_id: int | None, max_msgs: int = 4) -> str:
+    """Plain-text context for the human who takes over: who called and what they said last."""
+    if not conversation_id:
+        return ""
+    c = one(conn, "SELECT channel, customer_phone FROM conversations WHERE id=?", (conversation_id,))
+    said = [r["content"] for r in rows(conn, "SELECT content FROM messages WHERE conversation_id=? AND role='user' ORDER BY id DESC LIMIT 12", (conversation_id,))]
+    texts = []
+    for raw in said:
+        v = json.loads(raw)
+        if isinstance(v, str):
+            texts.append(v)
+        if len(texts) == max_msgs:
+            break
+    lines = " / ".join(reversed(texts))
+    return f"{c['channel']} from {c['customer_phone'] or 'unknown'}: \"{lines[:400]}\"" if c else ""
+
+
 def handoff_to_human(conn, company_id: int, conversation_id: int | None, reason: str, urgency: str = "normal") -> dict:
+    """Emergencies get a live transfer to the on-call technician. Everything else becomes a callback ticket,
+    never a transfer back into the (possibly busy or closed) office line, which loops callers."""
     urgency = urgency if urgency in ("normal", "urgent", "emergency") else "normal"
     with tx(conn):
         conn.execute("INSERT INTO handoffs(company_id,conversation_id,reason,urgency,created_at) VALUES(?,?,?,?,?)",
@@ -173,9 +243,19 @@ def handoff_to_human(conn, company_id: int, conversation_id: int | None, reason:
         if conversation_id:
             conn.execute("UPDATE conversations SET outcome='handoff' WHERE id=?", (conversation_id,))
     co = get_company(conn, company_id)
-    if co["human_phone"]:
-        enqueue(conn, company_id, co["human_phone"], "handoff_alert", f"[{urgency.upper()}] Vocado hand-off: {reason}")
-    return {"status": "handed_off", "human_phone": co["human_phone"], "urgency": urgency}
+    summary = conversation_summary(conn, conversation_id)
+    alert = f"[{urgency.upper()}] Vocado hand-off: {reason}" + (f"\n{summary}" if summary else "")
+    targets = [co["human_phone"]]
+    if urgency == "emergency" and co.get("oncall_phone"):
+        targets.insert(0, co["oncall_phone"])
+    for t in dict.fromkeys(x for x in targets if x):
+        enqueue(conn, company_id, t, "handoff_alert", alert)
+    if urgency == "emergency":
+        return {"status": "handed_off", "urgency": urgency, "transfer_to": co.get("oncall_phone") or co["human_phone"],
+                "next": "Transferring to the on-call technician now."}
+    return {"status": "handed_off", "urgency": urgency, "transfer_to": None,
+            "next": "No live transfer. Tell the customer a colleague will call them back"
+                    + (" within the hour." if urgency == "urgent" else " during working hours.")}
 
 
 def enqueue(conn, company_id: int, to_phone: str, kind: str, body: str) -> int:

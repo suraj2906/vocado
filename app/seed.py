@@ -10,8 +10,8 @@ def seed_demo(conn, slug="demo-cool-air") -> dict:
         return co
     key = "vk_" + secrets.token_urlsafe(18)
     cur = conn.execute(
-        "INSERT INTO companies(slug,name,api_key,open_hour,close_hour,human_phone,owner_phone,avg_job_value_aed,amc_pitch) VALUES(?,?,?,?,?,?,?,?,?)",
-        (slug, "Cool Air Technical Services (demo)", key, 8, 20, "+971500000001", "+971500000002", 280,
+        "INSERT INTO companies(slug,name,api_key,open_hour,close_hour,human_phone,owner_phone,oncall_phone,avg_job_value_aed,amc_pitch) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (slug, "Cool Air Technical Services (demo)", key, 8, 20, "+971500000001", "+971500000002", "+971500000003", 280,
          "from AED 1,499 a year for an apartment covers scheduled servicing and priority visits"))
     cid = cur.lastrowid
     svc = [

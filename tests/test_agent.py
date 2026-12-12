@@ -19,7 +19,10 @@ def test_emergency_bypasses_the_model(conn, co):
     assert r["handed_off"] and "switch off the power" in r["reply"]
     h = conn.execute("SELECT * FROM handoffs").fetchone()
     assert h["urgency"] == "emergency"
-    assert conn.execute("SELECT COUNT(*) c FROM outbox WHERE kind='handoff_alert'").fetchone()["c"] == 1
+    alerts = conn.execute("SELECT to_phone, body FROM outbox WHERE kind='handoff_alert'").fetchall()
+    assert {a["to_phone"] for a in alerts} == {"+971500000003", "+971500000001"}  # on-call tech + office
+    assert "burning smell" in alerts[0]["body"]  # the summary carries what the customer said
+    assert r["transfer_to"] == "+971500000003"
 
 
 def test_arabic_emergency_gets_arabic_reply(conn, co):
