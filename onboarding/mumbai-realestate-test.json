@@ -1,0 +1,18 @@
+{
+  "_comment": "Test line for a Mumbai real estate agent. Copy to onboarding/mumbai.local.json (git-ignored), fill every YOUR_ / XXXX value, then: python scripts/onboard.py onboarding/mumbai.local.json",
+  "vertical": "lead_qualifier",
+  "slug": "mumbai-property-test",
+  "name": "YOUR_MOMS_AGENCY_NAME",
+  "owner_phone": "+91XXXXXXXXXX",
+  "settings": {
+    "owner_name": "YOUR_MOMS_NAME",
+    "city": "Mumbai",
+    "utc_offset_minutes": 330,
+    "messaging_provider": "twilio_whatsapp",
+    "voice": {
+      "tts_voice": "Polly.Aditi",
+      "stt_language": "en-IN",
+      "greeting_language": "en"
+    }
+  }
+}

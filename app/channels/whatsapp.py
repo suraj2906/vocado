@@ -6,7 +6,6 @@ import logging
 import httpx
 
 from .. import config
-from ..db import tx
 
 log = logging.getLogger("vocado.whatsapp")
 GRAPH = "https://graph.facebook.com/v21.0"
@@ -42,34 +41,13 @@ def parse_inbound(payload: dict) -> list[dict]:
     return out
 
 
-def send_pending(conn, company_id: int | None = None, phone_number_id: str | None = None, limit: int = 50) -> int:
-    """Flush the outbox through the Graph API. Without WHATSAPP_TOKEN, rows stay queued (visible in the dashboard).
+def send_meta(phone_number_id: str, to_phone: str, body: str) -> None:
+    """Send one text through the WhatsApp Cloud API. Raises on failure.
 
     NOTE: free-form text only delivers inside the 24h customer-service window. Business-initiated messages
     (technician job cards, confirmations after a phone call, renewal reminders) must use pre-approved
     WhatsApp templates in production; see docs/05-runbook.md.
     """
-    token = config.env("WHATSAPP_TOKEN")
-    if not token:
-        return 0
-    q = "SELECT o.*, c.wa_phone_number_id pnid FROM outbox o JOIN companies c ON c.id=o.company_id WHERE o.sent=0"
-    args: list = []
-    if company_id:
-        q += " AND o.company_id=?"
-        args.append(company_id)
-    rows_ = conn.execute(q + " ORDER BY o.id LIMIT ?", (*args, limit)).fetchall()
-    sent = 0
-    for r in rows_:
-        pnid = r["pnid"] or phone_number_id
-        if not pnid:
-            continue
-        try:
-            resp = httpx.post(f"{GRAPH}/{pnid}/messages", headers={"Authorization": f"Bearer {token}"}, timeout=10,
-                              json={"messaging_product": "whatsapp", "to": r["to_phone"].lstrip("+"), "type": "text", "text": {"body": r["body"]}})
-            resp.raise_for_status()
-            with tx(conn):
-                conn.execute("UPDATE outbox SET sent=1 WHERE id=?", (r["id"],))
-            sent += 1
-        except Exception:
-            log.exception("whatsapp send failed for outbox %s", r["id"])
-    return sent
+    resp = httpx.post(f"{GRAPH}/{phone_number_id}/messages", headers={"Authorization": f"Bearer {config.env('WHATSAPP_TOKEN')}"}, timeout=10,
+                      json={"messaging_product": "whatsapp", "to": to_phone.lstrip("+"), "type": "text", "text": {"body": body}})
+    resp.raise_for_status()

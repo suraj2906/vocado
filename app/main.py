@@ -4,12 +4,14 @@ import json
 from pathlib import Path
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
+from urllib.parse import parse_qsl
+
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 from pydantic import BaseModel
 
-from . import agent, config, prompts, reports
+from . import agent, config, delivery, leads, prompts, reports
 from .brains import default_brain
-from .channels import whatsapp
+from .channels import twilio, whatsapp
 from .db import ThreadLocalConnection, connect, one, rows, tx
 from .phone import normalize_uae
 from .seed import seed_demo
@@ -53,7 +55,7 @@ def create_app(db_path: str | None = None, brain=None) -> FastAPI:
         co = company_by_slug(slug)
         phone = normalize_uae(body.caller_phone)
         r = agent.handle_message(conn, app.state.brain, co, "voice", body.call_id, phone, body.text)
-        background.add_task(whatsapp.send_pending, conn, co["id"])
+        background.add_task(delivery.send_pending, conn, co["id"])
         # transfer_to is set only for emergencies (on-call technician); other hand-offs are callbacks.
         return {"reply": r["reply"], "conversation_id": r["conversation_id"], "transfer_to": r["transfer_to"], "end_call": False}
 
@@ -63,6 +65,65 @@ def create_app(db_path: str | None = None, brain=None) -> FastAPI:
         if expected and not hmac.compare_digest(x_voice_secret or "", expected):
             raise HTTPException(401, "bad voice secret")
         return prompts.greeting(company_by_slug(slug))
+
+    # ---------------- Twilio voice (Gather speech <-> agent <-> Say) ----------------
+    async def twilio_params(request: Request) -> dict[str, str]:
+        raw = (await request.body()).decode()
+        params = dict(parse_qsl(raw, keep_blank_values=True))
+        if not twilio.verify(twilio.public_url(request), params, request.headers.get("x-twilio-signature")):
+            raise HTTPException(403, "bad Twilio signature")
+        return params
+
+    def voice_cfg(co: dict) -> tuple[str, str, str | None]:
+        v = prompts.settings(co).get("voice", {})
+        default_lang = "en-IN" if co.get("vertical") == "lead_qualifier" else "en-US"
+        return v.get("tts_voice", "Polly.Aditi" if co.get("vertical") == "lead_qualifier" else "Polly.Joanna"), v.get("stt_language", default_lang), v.get("speech_model")
+
+    def twiml(xml: str) -> Response:
+        return Response(xml, media_type="application/xml")
+
+    @app.post("/twilio/voice/{slug}")
+    async def twilio_incoming(slug: str, request: Request):
+        await twilio_params(request)
+        co = company_by_slug(slug)
+        voice, lang, model = voice_cfg(co)
+        g = prompts.greeting(co)
+        text = g.get(prompts.settings(co).get("voice", {}).get("greeting_language", "en")) or g["en"]
+        return twiml(twilio.gather(text, f"/twilio/voice/{slug}/turn?miss=0", voice, lang, model))
+
+    @app.post("/twilio/voice/{slug}/turn")
+    async def twilio_turn(slug: str, request: Request, background: BackgroundTasks, miss: int = 0):
+        p = await twilio_params(request)
+        co = company_by_slug(slug)
+        voice, lang, model = voice_cfg(co)
+        call_sid, caller = p.get("CallSid", ""), normalize_uae(p.get("From", "")) if any(ch.isdigit() for ch in p.get("From", "")) else ""
+        speech = (p.get("SpeechResult") or "").strip()
+        if not speech:
+            if miss >= 1:
+                return twiml(twilio.say_and_hangup("Sorry, I couldn't hear you. We'll call you back. Goodbye.", voice))
+            return twiml(twilio.gather("Sorry, I didn't catch that. Could you say it again?", f"/twilio/voice/{slug}/turn?miss={miss + 1}", voice, lang, model))
+        import anyio
+        r = await anyio.to_thread.run_sync(agent.handle_message, conn, app.state.brain, co, "voice", call_sid, caller, speech)
+        background.add_task(delivery.send_pending, conn, co["id"])
+        if r["transfer_to"]:
+            return twiml(twilio.say_and_dial(r["reply"], voice, r["transfer_to"]))
+        if r["end_call"]:
+            return twiml(twilio.say_and_hangup(r["reply"] or "Thank you. Goodbye.", voice))
+        return twiml(twilio.gather(r["reply"], f"/twilio/voice/{slug}/turn?miss=0", voice, lang, model))
+
+    @app.post("/twilio/voice/{slug}/status")
+    async def twilio_status(slug: str, request: Request, background: BackgroundTasks):
+        """Set as the number's 'call status changes' webhook. When a call ends, make sure nobody is lost."""
+        p = await twilio_params(request)
+        co = company_by_slug(slug)
+        if p.get("CallStatus") not in ("completed", "busy", "no-answer", "failed", "canceled"):
+            return {"ok": True}
+        caller = normalize_uae(p.get("From", "")) if any(ch.isdigit() for ch in p.get("From", "")) else ""
+        conv = one(conn, "SELECT * FROM conversations WHERE company_id=? AND channel='voice' AND external_id=? ORDER BY id DESC",
+                   (co["id"], p.get("CallSid", "")))
+        result = leads.finalize_call(conn, co, conv, caller)
+        background.add_task(delivery.send_pending, conn, co["id"])
+        return {"ok": True, "result": result}
 
     # ---------------- WhatsApp ----------------
     @app.get("/webhook/whatsapp")
@@ -86,13 +147,13 @@ def create_app(db_path: str | None = None, brain=None) -> FastAPI:
                 from . import tools
                 tools.enqueue(conn, co["id"], m["from"], "agent_reply", r["reply"])
             handled += 1
-        background.add_task(whatsapp.send_pending, conn)
+        background.add_task(delivery.send_pending, conn)
         return {"handled": handled}  # always 200 so Meta does not retry-storm
 
     # ---------------- dashboard API (per-company key) ----------------
     @app.get("/api/me")
     def me(co: dict = Depends(auth)):
-        return {"name": co["name"], "slug": co["slug"]}
+        return {"name": co["name"], "slug": co["slug"], "vertical": co.get("vertical") or "ac_booking"}
 
     @app.get("/api/jobs")
     def jobs(co: dict = Depends(auth), status: str | None = None):
@@ -166,6 +227,13 @@ def create_app(db_path: str | None = None, brain=None) -> FastAPI:
                 out.append({"role": m["role"], "text": text, "tools": tool, "ts": m["ts"]})
             else:
                 out.append({"role": m["role"], "text": c, "tools": [], "ts": m["ts"]})
+        return out
+
+    @app.get("/api/leads")
+    def list_leads(co: dict = Depends(auth)):
+        out = rows(conn, "SELECT * FROM leads WHERE company_id=? ORDER BY id DESC LIMIT 200", (co["id"],))
+        for x in out:
+            x["details"] = json.loads(x["details"] or "{}")
         return out
 
     @app.get("/api/amc-leads")

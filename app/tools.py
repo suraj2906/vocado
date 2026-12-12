@@ -288,6 +288,35 @@ TOOL_SCHEMAS = [
 ]
 
 
+END_CALL_SCHEMA = {"name": "end_call", "description": "Hang up after you have said goodbye. Phone calls only.",
+                   "input_schema": {"type": "object", "properties": {"reason": {"type": "string"}}}}
+
+LEAD_TOOL_SCHEMAS = [
+    {"name": "save_lead", "description": "Save the caller's enquiry and send it to the agent on WhatsApp. Call once, after reading the summary back to the caller. Call again only to correct it.",
+     "input_schema": {"type": "object", "properties": {
+         "name": {"type": "string"},
+         "phone": {"type": "string", "description": "Only if different from caller ID, or caller ID is hidden"},
+         "intent": {"type": "string", "enum": ["buy", "rent", "sell", "let_out", "other"]},
+         "property_type": {"type": "string", "description": "flat, villa/bungalow, shop, office, plot"},
+         "configuration": {"type": "string", "description": "e.g. 2BHK, 1RK, 800 sq ft carpet"},
+         "locations": {"type": "string", "description": "Localities / areas, e.g. Andheri West, Powai"},
+         "budget": {"type": "string", "description": "As the caller said it, e.g. '1.5 to 2 crore' or '60k rent, 3 lakh deposit'"},
+         "timeline": {"type": "string", "enum": ["immediate", "within_1_month", "1_3_months", "3_plus_months", "exploring"]},
+         "financing": {"type": "string", "description": "Buyers: home loan approved / needs loan / own funds"},
+         "callback_time": {"type": "string"},
+         "language": {"type": "string", "description": "Language the caller prefers"},
+         "notes": {"type": "string", "description": "Anything else useful: family/bachelors, move-in date, pets, parking, expected price"}},
+      "required": ["intent"]}},
+    {"name": "handoff_to_human", "description": "Flag for an urgent personal callback (caller insists on speaking to the agent, complaint, existing client issue). There is no live transfer.",
+     "input_schema": {"type": "object", "properties": {"reason": {"type": "string"}, "urgency": {"type": "string", "enum": ["normal", "urgent"]}}, "required": ["reason"]}},
+]
+
+
+def tool_schemas_for(company: dict, channel: str) -> list[dict]:
+    base = LEAD_TOOL_SCHEMAS if company.get("vertical") == "lead_qualifier" else TOOL_SCHEMAS
+    return base + ([END_CALL_SCHEMA] if channel == "voice" else [])
+
+
 def run_tool(conn, company_id: int, conversation_id: int | None, channel: str, caller_phone: str, name: str, args: dict) -> dict:
     """Dispatch an LLM tool call. Always returns a JSON-serialisable dict, never raises into the model loop."""
     try:
@@ -306,6 +335,11 @@ def run_tool(conn, company_id: int, conversation_id: int | None, channel: str, c
             return cancel_job(conn, company_id, int(args["job_id"]), args.get("phone") or caller_phone)
         if name == "create_amc_lead":
             return create_amc_lead(conn, company_id, args["name"], args.get("phone") or caller_phone, args["property_type"], args.get("notes", ""), conversation_id)
+        if name == "save_lead":
+            from . import leads
+            return leads.save_lead(conn, company_id, conversation_id, caller_phone, args)
+        if name == "end_call":
+            return {"status": "ending"}
         if name == "handoff_to_human":
             return handoff_to_human(conn, company_id, conversation_id, args["reason"], args.get("urgency", "normal"))
         return {"error": f"unknown tool {name}"}

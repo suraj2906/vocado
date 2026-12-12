@@ -18,3 +18,17 @@ def db_path() -> str:
 
 def model() -> str:
     return env("VOCADO_MODEL", "claude-haiku-5-5")
+
+
+def company_tz(company: dict | None) -> timezone:
+    """Company's timezone from settings.utc_offset_minutes (Dubai +240 by default, Mumbai +330)."""
+    import json
+    try:
+        mins = int(json.loads((company or {}).get("settings") or "{}").get("utc_offset_minutes", 240))
+    except (ValueError, TypeError):
+        mins = 240
+    return timezone(timedelta(minutes=mins))
+
+
+def local_now(company: dict | None) -> datetime:
+    return datetime.now(company_tz(company))

@@ -53,7 +53,14 @@ const api = async (path, opts = {}) => {
   if (!r.ok) throw new Error(r.status);
   return r.json();
 };
-const fmt = iso => iso ? iso.slice(5, 10) + ' ' + iso.slice(11, 16) : '';
+// Timestamps carry a UTC offset; show them in the viewer's own timezone (Dubai office, Mumbai agent, ...).
+const fmt = iso => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d)) return iso.slice(5, 16).replace('T', ' ');
+  const p = n => String(n).padStart(2, '0');
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
 const pill = (v, cls) => `<span class="pill ${esc(cls || v)}">${esc(v)}</span>`;
 const tabs = {
   async jobs() {
@@ -86,6 +93,15 @@ const tabs = {
       ${k(r.jobs_booked, 'jobs booked')}${k(r.conversations, 'conversations')}${k(r.after_hours_conversations, 'after-hours conversations')}
       ${k(r.amc_leads, 'annual-contract leads')}${k(r.handoffs, 'hand-offs to your team')}</div><h3>Message for the owner</h3><pre>${esc(r.text)}</pre>`;
   },
+  async leads() {
+    const l = await api('/api/leads');
+    if (!l.length) return '<div class="empty">No enquiries yet. Each one is also sent to your WhatsApp.</div>';
+    const det = d => ['configuration','property_type','locations','budget','timeline','financing','callback_time','notes'].filter(k => d[k]).map(k => `<b>${esc(k.replace('_',' '))}:</b> ${esc(String(d[k]).replace(/_/g,' '))}`).join('<br>');
+    return `<table><tr><th>When</th><th>Score</th><th>Name</th><th>Phone</th><th>Wants</th><th>Details</th><th></th></tr>` +
+      l.map(x => `<tr><td>${fmt(x.created_at)}</td><td>${pill(x.complete ? x.score : 'incomplete', x.score === 'hot' ? 'emergency' : x.score === 'warm' ? 'urgent' : '')}</td>
+      <td>${esc(x.name)}</td><td>${esc(x.phone)}</td><td>${esc((x.intent || '').replace('_', ' '))}</td><td>${det(x.details || {})}</td>
+      <td>${x.conversation_id ? `<a href="#" data-conv="${x.conversation_id}">transcript</a>` : ''}</td></tr>`).join('') + '</table>';
+  },
   async amc() {
     const a = await api('/api/amc-leads');
     if (!a.length) return '<div class="empty">No contract leads yet.</div>';
@@ -101,7 +117,7 @@ const tabs = {
       <div class="msgs" id="msgs"></div><div class="row"><input id="say" placeholder="My AC is not cooling..." autocomplete="off"><button id="send">Send</button></div></div>`;
   }
 };
-const labels = {jobs: 'Job board', handoffs: 'Hand-offs', calls: 'Conversations', report: 'Weekly report', amc: 'Contract leads', outbox: 'WhatsApp outbox', demo: 'Demo chat'};
+const labels = {leads: 'Enquiries', jobs: 'Job board', handoffs: 'Hand-offs', calls: 'Conversations', report: 'Weekly report', amc: 'Contract leads', outbox: 'WhatsApp outbox', demo: 'Demo chat'};
 let cur = 'jobs';
 const SESSION = 'web-' + Math.random().toString(36).slice(2);
 
@@ -147,7 +163,13 @@ async function sendDemo() {
   } catch (_) { add('a', 'Error contacting the agent.'); }
 }
 async function boot() {
-  try { const me = KEY ? await api('/api/me') : null; $('#co').textContent = me ? me.name : 'Not signed in'; } catch (_) { $('#co').textContent = 'Invalid API key'; }
+  try {
+    const me = KEY ? await api('/api/me') : null; $('#co').textContent = me ? me.name : 'Not signed in';
+    const lead = me && me.vertical === 'lead_qualifier';
+    const hide = lead ? ['jobs', 'amc', 'report', 'demo'] : ['leads'];
+    document.querySelectorAll('nav button').forEach(b => b.style.display = hide.includes(b.dataset.t) ? 'none' : '');
+    if (hide.includes(cur)) cur = lead ? 'leads' : 'jobs';
+  } catch (_) { $('#co').textContent = 'Invalid API key'; }
   show(cur);
 }
 boot();

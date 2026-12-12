@@ -10,7 +10,8 @@ CREATE TABLE IF NOT EXISTS companies(
   id INTEGER PRIMARY KEY, slug TEXT UNIQUE, name TEXT, api_key TEXT UNIQUE,
   languages TEXT DEFAULT 'en,ar,hi,ur', open_hour INTEGER DEFAULT 8, close_hour INTEGER DEFAULT 20,
   human_phone TEXT, owner_phone TEXT, wa_phone_number_id TEXT, avg_job_value_aed REAL DEFAULT 250,
-  amc_pitch TEXT DEFAULT '', oncall_phone TEXT, rules TEXT DEFAULT '{}'
+  amc_pitch TEXT DEFAULT '', oncall_phone TEXT, rules TEXT DEFAULT '{}',
+  vertical TEXT DEFAULT 'ac_booking', settings TEXT DEFAULT '{}'
 );
 CREATE TABLE IF NOT EXISTS services(
   id INTEGER PRIMARY KEY, company_id INTEGER, code TEXT, name_en TEXT, name_ar TEXT,
@@ -41,7 +42,12 @@ CREATE TABLE IF NOT EXISTS handoffs(
   resolved INTEGER DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS outbox(
-  id INTEGER PRIMARY KEY, company_id INTEGER, to_phone TEXT, kind TEXT, body TEXT, sent INTEGER DEFAULT 0, created_at TEXT
+  id INTEGER PRIMARY KEY, company_id INTEGER, to_phone TEXT, kind TEXT, body TEXT, sent INTEGER DEFAULT 0, created_at TEXT,
+  attempts INTEGER DEFAULT 0, error TEXT
+);
+CREATE TABLE IF NOT EXISTS leads(
+  id INTEGER PRIMARY KEY, company_id INTEGER, conversation_id INTEGER, name TEXT, phone TEXT, intent TEXT,
+  details TEXT DEFAULT '{}', score TEXT, complete INTEGER DEFAULT 1, created_at TEXT, updated_at TEXT
 );
 CREATE TABLE IF NOT EXISTS consents(
   id INTEGER PRIMARY KEY, company_id INTEGER, phone TEXT, purpose TEXT, granted INTEGER, source TEXT, created_at TEXT
@@ -103,6 +109,10 @@ _ADDED_COLUMNS = [
     ("companies", "oncall_phone", "TEXT"),
     ("companies", "rules", "TEXT DEFAULT '{}'"),
     ("jobs", "fee_aed", "REAL DEFAULT 0"),
+    ("companies", "vertical", "TEXT DEFAULT 'ac_booking'"),
+    ("companies", "settings", "TEXT DEFAULT '{}'"),
+    ("outbox", "attempts", "INTEGER DEFAULT 0"),
+    ("outbox", "error", "TEXT"),
 ]
 
 

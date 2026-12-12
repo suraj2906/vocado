@@ -12,16 +12,21 @@ Inputs and sources are listed at the top of the script; source tags refer to `re
 
 ## Margins (full-desk tier, AED 2,900/month, 3,000 minutes)
 
+Voice stack costs from `research/voice-comparison-2026-12-12.md` section 6 (list prices, 11-12 Dec 2026; UAE telephony is a placeholder there).
+
 | Voice stack | AED/min | Gross margin |
 |---|---|---|
-| Retell low ($0.07/min) [S42] | 0.26 | 70% |
-| Retell mid ($0.125/min, earlier example) | 0.46 | 49% |
-| Retell high ($0.31/min) [S42] | 1.14 | **-21% (loss)** |
-| Self-hosted (assumption, $0.06/min) | 0.22 | 74% |
+| LiveKit + Scribe v2 + Cartesia, at scale | 0.14 | 82% |
+| LiveKit stack, pilot (fixed fees) | 0.17 | 79% |
+| Telnyx Voice AI | 0.22 | 73% |
+| ElevenLabs Agents | 0.33 | 62% |
+| Retell + ElevenLabs voice | 0.39 | 56% |
+| Retell worst case (analyst found its calculator at $0.43/min) | 1.58 | **-67% (loss)** |
+| Twilio Gather bridge (built now) | **not researched** | check twilio.com/pricing |
 
-WhatsApp adds little: about AED 38/month at 150 jobs (two utility messages each at $0.0157) plus 100 AMC marketing messages at $0.0576 [S59, reported]. Service replies are free for the first 1,000 per number per month [S59][S60].
+WhatsApp adds about AED 38/month at 150 jobs (two utility messages each at $0.0157) plus 100 AMC marketing messages at $0.0576 [S59, reported]. Service replies are free for the first 1,000 per number per month [S59][S60].
 
-**The voice stack decides viability.** Choose a configuration at or below about $0.125/min all-in, or raise prices. The voice comparison research should settle this before you quote any customer.
+All recommended stacks clear 55% gross margin. Avoid uncapped per-minute platforms whose real bill can exceed the advertised rate.
 
 ## Proposed tiers (unchanged, to test)
 
@@ -31,7 +36,7 @@ WhatsApp adds little: about AED 38/month at 150 jobs (two utility messages each 
 | Full desk | 2,900 | 3,000 | Below one CSR salary (AED 3,322) |
 | Season (May-Sep) | 3,900 | 5,000 | More than a CSR salary; expect pushback. May be better as overage |
 
-- Overage: decide after the voice stack is chosen. AED 0.90/min sits below the Retell high-end cost.
+- Overage: AED 0.90/min is 2.7x to 6x the cost of the recommended stacks.
 - Optional cap: pause the AI and fall back to forwarding at the included minutes, Fastyr-style, if owners fear bills.
 
 ## Pilot-to-paid rule
